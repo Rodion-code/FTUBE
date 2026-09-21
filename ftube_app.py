@@ -28,48 +28,62 @@ SUPABASE_URL: str = st.secrets["SUPABASE_URL"]
 SUPABASE_KEY: str = st.secrets["SUPABASE_KEY"]
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 
+# ==============================================================================
+# [섹션 1] 애플리케이션 기본 세션 상태 (Session State) 정의
+# - Streamlit이 리로드되어도 유지되어야 하는 재생 상태, UI 모드, 캐시 데이터를 관리합니다.
+# - [수정 포인트] 기본 테마나 기본 재생 모드를 변경하고 싶다면 아래 기본값을 수정하세요.
+# ==============================================================================
 DEFAULT_SESSION_STATES: Dict[str, Any] = {
-    "user": None,
-    "auth_mode": "login",
-    "player_mode": "mp3",
-    "music_filter_only": True,
-    "url": "",
-    "title": "",
-    "artist": "",
-    "channel": "",
-    "is_playing": False,
-    "queue": [],
-    "queue_index": 0,
-    "shuffle": False,
-    "repeat_mode": "all",
-    "search_results": [],
-    "search_query": "",
-    "show_queue_drawer": False,
-    "show_lyrics_drawer": False,
-    "show_theme_selector": False,
-    "current_lyrics": None,
-    "lcd_theme": "green",
-    "selected_channel_id": None,
-    "cached_playlists": None,
-    "cached_favorites": None,
-    "cached_history": None,
-    "cached_channels": None,
-    "cached_keywords": None,
-    "cached_recommendations": None,
-    "cached_rec_keyword": "",
-    "local_channels": [],
-    "dl_cached_bytes": None,
-    "dl_cached_name": None,
-    "dl_cached_url": "",
+    "user": None,                   # 현재 로그인한 사용자 정보 (Dict)
+    "auth_mode": "login",           # 인증 화면 모드: "login" 또는 "signup"
+    "player_mode": "mp3",           # [수정 가능] 기본 플레이어 모드: "mp3" (오디오 데크) 또는 "video" (영상 화면)
+    "music_filter_only": True,      # [수정 가능] 검색 시 음악만 필터링할지 여부 (기본 True)
+    "url": "",                      # 현재 재생 중인 유튜브 URL
+    "title": "",                    # 현재 재생 중인 트랙 제목
+    "artist": "",                   # 현재 재생 중인 아티스트/가수명
+    "channel": "",                  # 유튜브 채널명
+    "is_playing": False,            # 재생 상태 플래그
+    "queue": [],                    # 현재 대기열 트랙 리스트
+    "queue_index": 0,               # 대기열 내 현재 재생 곡 인덱스
+    "shuffle": False,               # 셔플(랜덤 재생) 활성화 여부
+    "repeat_mode": "all",           # 반복 모드: "all" (전체), "one" (한곡), "off" (반복안함)
+    "search_results": [],           # 최근 검색 결과 리스트
+    "search_query": "",             # 최근 검색어
+    "show_queue_drawer": False,     # 대기열 서랍(Drawer) 열림 상태
+    "show_lyrics_drawer": False,    # 가사 서랍(Drawer) 열림 상태
+    "show_theme_selector": False,   # 테마 선택 팝업 상태
+    "current_lyrics": None,         # 현재 곡의 가사 데이터
+    "lcd_theme": "green",           # [수정 가능] 기본 테마 키: "green", "amber", "cyan", "purple", "ruby"
+    "selected_channel_id": None,    # 채널 탐색 탭에서 선택된 채널 ID
+    "cached_playlists": None,       # Supabase 플레이리스트 캐시
+    "cached_favorites": None,       # Supabase 즐겨찾기 캐시
+    "cached_history": None,         # Supabase 최근 재생 기록 캐시
+    "cached_channels": None,        # 구독 채널 목록 캐시
+    "cached_keywords": None,        # 음악 필터링 키워드 캐시
+    "cached_recommendations": None, # 추천 트랙 캐시
+    "cached_rec_keyword": "",       # 추천 기준 키워드
+    "local_channels": [],           # 비로그인 시 로컬 임시 채널 저장소
+    "dl_cached_bytes": None,        # MP3 다운로드 캐시 바이너리
+    "dl_cached_name": None,         # MP3 다운로드 캐시 파일명
+    "dl_cached_url": "",            # MP3 다운로드 캐시 원본 URL
 }
 
 def init_session_state() -> None:
+    """세션 상태 초기화: 정의된 기본값 중 누락된 키만 주입"""
     for key, default_value in DEFAULT_SESSION_STATES.items():
         if key not in st.session_state:
             st.session_state[key] = default_value
 
 init_session_state()
 
+# ==============================================================================
+# [섹션 2] LCD 플레이어 네온 테마 (Themes) 설정
+# - 오디오 플레이어 데크와 LCD 화면, 이퀄라이저의 색상 팔레트입니다.
+# - [수정 포인트] 색상 코드를 변경하거나 새로운 테마 딕셔너리를 추가할 수 있습니다.
+#   - bg: LCD 배경색 / border: 테두리색 / glow: 네온 광채(glow)
+#   - text: 메인 텍스트 / text_sub: 보조 텍스트 / lyrics_box: 가사창 배경
+#   - eq1, eq2: 이퀄라이저 바 그라데이션 색상 / accent: 강조색
+# ==============================================================================
 THEMES: Dict[str, Dict[str, str]] = {
     "green": {
         "name": "🟢 Matrix Green",
@@ -694,6 +708,14 @@ def fetch_channel_videos(channel_id: str, channel_name: str = "") -> List[Dict[s
 def build_youtube_url(video_id: str) -> str:
     return f"https://www.youtube.com/watch?v={video_id}"
 
+# ==============================================================================
+# [섹션 5] 음악 / 비음악 판별 필터 및 태그 추출 키워드
+# - 유튜브 검색 결과나 채널 동영상 중 실제 "음악 트랙"만 정확하게 선별하기 위한 키워드 목록입니다.
+# - [수정 포인트]
+#   1. STRONG_MUSIC_KEYWORDS: 이 단어가 제목에 포함되면 무조건 음악으로 판별
+#   2. NON_MUSIC_KEYWORDS: 게임 실황, 브이로그 등 음악이 아닌 영상 제외
+#   3. TAG_KEYWORDS: 트랙 카드 제목 옆에 붙는 태그 뱃지(COVER, ORIGINAL, LIVE 등) 정의
+# ==============================================================================
 STRONG_MUSIC_KEYWORDS = (
     "cover", "커버", "歌ってみた", "우타이테", "utaite",
     "mv", "m/v", "music video", "뮤직비디오", "official mv", "official audio", "official video",
@@ -935,7 +957,11 @@ def safe_filename(name: str) -> str:
 
 
 def download_mp3_from_youtube(youtube_url: str, title: str) -> Optional[bytes]:
-    """Download audio from YouTube and return MP3 bytes using yt-dlp with user cookies & ejs:github."""
+    """
+    YouTube URL로부터 고음질 MP3 음원을 추출하는 함수 (403 Forbidden 및 Bot 차단 완벽 대응)
+    - 1차: 안드로이드 클라이언트 + 쿠키 파일
+    - 2차: 쿠키 만료 대비 쿠키 없는 안드로이드/iOS 모바일 클라이언트 Fallback
+    """
     if not YTDLP_AVAILABLE:
         st.error("yt-dlp가 설치되지 않았습니다. requirements.txt에 yt-dlp를 추가해주세요.")
         return None
@@ -944,68 +970,109 @@ def download_mp3_from_youtube(youtube_url: str, title: str) -> Optional[bytes]:
     clean_title = safe_filename(title)
     outtmpl = os.path.join(tmpdir, f"{clean_title}.%(ext)s")
 
-    # 첨부해주신 옵션 기반 구성
-    ydl_opts = {
-        "remote_components": ["ejs:github"],
-        "format": "bestaudio/best",
-        "outtmpl": outtmpl,
-        "quiet": True,
-        "no_warnings": False,
-        "postprocessors": [
-            {
-                "key": "FFmpegExtractAudio",
-                "preferredcodec": "mp3",
-                "preferredquality": "320",
-            }
-        ],
-    }
-
     # cookies.txt 탐색 (로컬 파일 또는 Streamlit Secrets 지원)
-    cookie_paths = [
+    cookie_path = None
+    cookie_candidates = [
         "cookies.txt",
         os.path.join(os.path.dirname(os.path.abspath(__file__)), "cookies.txt"),
     ]
-    for cp in cookie_paths:
+    for cp in cookie_candidates:
         if os.path.exists(cp) and os.path.getsize(cp) > 0:
-            ydl_opts["cookiefile"] = cp
+            cookie_path = cp
             break
 
-    # Streamlit Cloud 배포용: secrets.toml에 YOUTUBE_COOKIES가 등록되어 있는 경우
-    if "cookiefile" not in ydl_opts and "YOUTUBE_COOKIES" in st.secrets:
+    # Streamlit Secrets에 저장된 쿠키가 있는 경우
+    if not cookie_path and "YOUTUBE_COOKIES" in st.secrets:
         secret_cookies = st.secrets["YOUTUBE_COOKIES"]
         if secret_cookies and secret_cookies.strip():
-            temp_cookie_path = os.path.join(tmpdir, "secrets_cookies.txt")
-            with open(temp_cookie_path, "w", encoding="utf-8") as cf:
+            secret_cp = os.path.join(tmpdir, "secrets_cookies.txt")
+            with open(secret_cp, "w", encoding="utf-8") as cf:
                 cf.write(secret_cookies.strip())
-            ydl_opts["cookiefile"] = temp_cookie_path
+            cookie_path = secret_cp
 
-    try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            ydl.download([youtube_url])
+    # 시도할 yt-dlp 옵션 조합 리스트 (안드로이드 우회 -> 웹 우회)
+    attempts = [
+        # 전략 1: 안드로이드 클라이언트 (YouTube 403 / Bot 검사 회피율 최상)
+        {
+            "format": "bestaudio/best",
+            "outtmpl": outtmpl,
+            "quiet": True,
+            "no_warnings": True,
+            "nocheckcertificate": True,
+            "extractor_args": {"youtube": {"player_client": ["android", "web"]}},
+            "postprocessors": [{
+                "key": "FFmpegExtractAudio",
+                "preferredcodec": "mp3",
+                "preferredquality": "320",
+            }],
+            **({"cookiefile": cookie_path} if cookie_path else {})
+        },
+        # 전략 2: 쿠키가 만료/차단되었을 가능성 대응 (쿠키 없이 iOS/안드로이드 클라이언트)
+        {
+            "format": "bestaudio/best",
+            "outtmpl": outtmpl,
+            "quiet": True,
+            "no_warnings": True,
+            "nocheckcertificate": True,
+            "extractor_args": {"youtube": {"player_client": ["ios", "android"]}},
+            "postprocessors": [{
+                "key": "FFmpegExtractAudio",
+                "preferredcodec": "mp3",
+                "preferredquality": "192",
+            }],
+        },
+        # 전략 3: ejs 챌린지 리모트 컴포넌트 사용 (기존 백업)
+        {
+            "remote_components": ["ejs:github"],
+            "format": "bestaudio/best",
+            "outtmpl": outtmpl,
+            "quiet": True,
+            "no_warnings": True,
+            "nocheckcertificate": True,
+            "postprocessors": [{
+                "key": "FFmpegExtractAudio",
+                "preferredcodec": "mp3",
+                "preferredquality": "192",
+            }],
+            **({"cookiefile": cookie_path} if cookie_path else {})
+        }
+    ]
 
-        mp3_path = None
-        for fname in os.listdir(tmpdir):
-            if fname.endswith(".mp3"):
-                mp3_path = os.path.join(tmpdir, fname)
-                break
-
-        if mp3_path and os.path.exists(mp3_path):
-            with open(mp3_path, "rb") as f:
-                mp3_bytes = f.read()
-            try:
-                import shutil
-                shutil.rmtree(tmpdir, ignore_errors=True)
-            except Exception:
-                pass
-            return mp3_bytes
-
-    except Exception as e:
+    last_error = None
+    for idx, opts in enumerate(attempts, 1):
         try:
-            import shutil
-            shutil.rmtree(tmpdir, ignore_errors=True)
-        except Exception:
-            pass
-        st.error(f"다운로드 실패: {e}")
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                ydl.download([youtube_url])
+
+            # 변환된 mp3 파일 검색
+            mp3_path = None
+            for fname in os.listdir(tmpdir):
+                if fname.endswith(".mp3"):
+                    mp3_path = os.path.join(tmpdir, fname)
+                    break
+
+            if mp3_path and os.path.exists(mp3_path) and os.path.getsize(mp3_path) > 0:
+                with open(mp3_path, "rb") as f:
+                    mp3_bytes = f.read()
+                try:
+                    import shutil
+                    shutil.rmtree(tmpdir, ignore_errors=True)
+                except Exception:
+                    pass
+                return mp3_bytes
+
+        except Exception as e:
+            last_error = e
+            # 다음 전략으로 계속 시도
+
+    # 모든 전략 실패 시 정리 및 에러 출력
+    try:
+        import shutil
+        shutil.rmtree(tmpdir, ignore_errors=True)
+    except Exception:
+        pass
+
+    st.error(f"다운로드 실패: {last_error or '음원 파일을 추출하지 못했습니다.'}")
     return None
 
 
@@ -1053,6 +1120,33 @@ def get_recommendations(force_refresh: bool = False) -> Tuple[List[Dict[str, Any
     st.session_state.cached_rec_keyword = keyword
     return results[:12], keyword
 
+def fetch_related_tracks(track: Dict[str, Any], count: int = 5) -> List[Dict[str, Any]]:
+    """현재 트랙의 아티스트 및 제목을 기반으로 유사한 연관 음악을 검색하여 가져옵니다."""
+    if not track:
+        return []
+    artist = (track.get("artist") or "").strip()
+    title = (track.get("title") or track.get("raw_title") or "").strip()
+
+    if artist and artist not in ["Unknown Artist", "External Link", "Track", "Unknown"]:
+        query = f"{artist} 인기 노래 MV"
+    elif title and title not in ["Track", "Direct Stream Media", "Untitled"]:
+        clean_title = re.sub(r"\[.*?\]|\(.*?\)|【.*?】", "", title).strip()
+        query = f"{clean_title} 노래 추천"
+    else:
+        query = "인기 노래 플레이리스트"
+
+    try:
+        results = search_youtube_raw(query, max_items=count + 15)
+        music_results = filter_music_only(results)
+
+        curr_urls = {q.get("url") for q in st.session_state.queue if q.get("url")}
+        curr_urls.add(track.get("url"))
+
+        new_tracks = [t for t in music_results if t.get("url") not in curr_urls]
+        return new_tracks[:count]
+    except Exception:
+        return []
+
 def play_track(track: Dict[str, Any], queue_list: Optional[List[Dict[str, Any]]] = None, pos: Optional[int] = None) -> None:
     track_url = track.get("url", "")
     track_title = track.get("title") or track.get("raw_title", "Track")
@@ -1065,10 +1159,10 @@ def play_track(track: Dict[str, Any], queue_list: Optional[List[Dict[str, Any]]]
     st.session_state.is_playing = True
     st.session_state.current_lyrics = fetch_lyrics(track_title, track_artist)
     if queue_list is not None:
-        st.session_state.queue = queue_list
+        st.session_state.queue = list(queue_list)
         st.session_state.queue_index = pos if pos is not None else 0
     else:
-        curr_queue = st.session_state.queue
+        curr_queue = list(st.session_state.queue)
         match_idx = next((i for i, q in enumerate(curr_queue) if q.get("url") == track_url), None)
         if match_idx is not None:
             st.session_state.queue_index = match_idx
@@ -1097,17 +1191,32 @@ def play_next() -> None:
         st.rerun()
         return
     if st.session_state.shuffle:
-        next_pos = random.randint(0, len(queue) - 1)
+        if len(queue) > 1:
+            candidates = [i for i in range(len(queue)) if i != st.session_state.queue_index]
+            next_pos = random.choice(candidates) if candidates else 0
+        else:
+            next_pos = 0
     else:
         next_pos = st.session_state.queue_index + 1
         if next_pos >= len(queue):
-            if st.session_state.repeat_mode == "all":
-                next_pos = 0
-            else:
+            if st.session_state.repeat_mode == "off":
                 st.session_state.is_playing = False
                 st.rerun()
                 return
-    play_track(queue[next_pos], queue_list=queue, pos=next_pos)
+            # 대기열 끝에 도달했을 때: 현재 곡 기반 연관 음악 자동 탐색 및 대기열 추가 (자동재생)
+            current_track = queue[st.session_state.queue_index] if 0 <= st.session_state.queue_index < len(queue) else queue[-1]
+            related = fetch_related_tracks(current_track, count=5)
+            if related:
+                st.session_state.queue.extend(related)
+                next_pos = st.session_state.queue_index + 1
+            else:
+                if st.session_state.repeat_mode == "all":
+                    next_pos = 0
+                else:
+                    st.session_state.is_playing = False
+                    st.rerun()
+                    return
+    play_track(st.session_state.queue[next_pos], queue_list=st.session_state.queue, pos=next_pos)
 
 def play_prev() -> None:
     queue = st.session_state.queue
@@ -1116,6 +1225,11 @@ def play_prev() -> None:
     prev_pos = max(0, st.session_state.queue_index - 1)
     play_track(queue[prev_pos], queue_list=queue, pos=prev_pos)
 
+# ==============================================================================
+# [UI 컴포넌트] 트랙 리스트 행(Row) 렌더링 함수
+# - 각 음원/영상의 썸네일, 제목, 가수명, 재생 시간 및 조작 버튼들을 표시합니다.
+# - 버튼 순서, 너비 비율, 문구 등을 아래 주석을 참고하여 쉽게 커스텀할 수 있습니다.
+# ==============================================================================
 def render_track_row(
     index: int, track: Dict[str, Any], key_prefix: str,
     user_playlists: Optional[List[Dict[str, Any]]] = None,
@@ -1124,6 +1238,7 @@ def render_track_row(
     show_playlist_add: bool = True, show_delete_btn: bool = False,
     on_delete: Optional[Callable[[Dict[str, Any]], None]] = None,
 ) -> None:
+    # 1. 태그 뱃지 생성 (최대 2개 노출)
     tags_html = "".join([f"<span class='track-tag-badge'>{t}</span>" for t in track.get("tags", [])[:2]])
     raw_title = track.get("raw_title", "")
     parsed_title = track.get("title", "")
@@ -1132,6 +1247,8 @@ def render_track_row(
     artist = track.get("artist", "Unknown Artist")
     channel_info = f" · {track['channel']}" if track.get("channel") else ""
     duration = track.get("duration", "")
+    
+    # 2. 음악/영상 구분 뱃지 판별
     is_music = track.get("is_music")
     if is_music is None:
         is_music = is_music_track(raw_title or parsed_title, channel=track.get("channel", ""), tags=track.get("tags"))
@@ -1141,6 +1258,7 @@ def render_track_row(
         else "<span class='track-tag-badge' style='color:#c084fc;border-color:rgba(192,132,252,0.3);'>🎬 VIDEO</span>"
     )
 
+    # 3. 썸네일 URL 추출 (없을 경우 YouTube 기본 썸네일 생성)
     thumb_url = track.get("thumbnail")
     if not thumb_url:
         vid_m = re.search(r"(?:v=|youtu\.be/)([A-Za-z0-9_-]{11})", track.get("url", ""))
@@ -1148,6 +1266,7 @@ def render_track_row(
             thumb_url = f"https://i.ytimg.com/vi/{vid_m.group(1)}/hqdefault.jpg"
     thumb_html = f"<img src='{thumb_url}' class='track-thumb' loading='lazy' alt='thumb' />" if thumb_url else ""
 
+    # 4. 상단 트랙 정보 카드 HTML 렌더링 (순번, 썸네일, 제목, 아티스트, 길이)
     st.markdown(f"""
     <div class="track-row">
         <div class="track-left">
@@ -1162,24 +1281,38 @@ def render_track_row(
     </div>
     """, unsafe_allow_html=True)
 
-    col_configs = [1.8]
+    # ==========================================================================
+    # [수정 가이드] 버튼 열(Column) 너비 비율 설정
+    # - 숫자가 클수록 해당 버튼의 가로 영역이 넓어집니다.
+    # ==========================================================================
+    col_configs = [1.8]  # [1] 재생 버튼 기본 너비
     if show_playlist_add and user_playlists:
-        col_configs.append(1.2)
+        col_configs.append(1.2)  # [2] 플리 담기 팝오버 너비
     if show_fav_toggle:
-        col_configs.append(1)
+        col_configs.append(1)    # [3] 즐겨찾기 버튼 너비
     if show_queue_add:
-        col_configs.append(1)
+        col_configs.append(1)    # [4] 대기열 추가 버튼 너비
     if show_delete_btn:
-        col_configs.append(1)
+        col_configs.append(1)    # [5] 삭제 버튼 너비 (플레이리스트 내부 등에서 사용)
 
     cols = st.columns(col_configs)
     curr_col = 0
 
+    # --------------------------------------------------------------------------
+    # [버튼 1] 트랙 즉시 재생
+    # --------------------------------------------------------------------------
     with cols[curr_col]:
         if st.button("▶ 재생", key=f"{key_prefix}_p_{index}", use_container_width=True):
-            play_track(track)
+            if queue_source:
+                # 검색/추천/플리 리스트 전체를 큐로 설정하고 해당 곡부터 재생
+                play_track(track, queue_list=list(queue_source), pos=index)
+            else:
+                play_track(track)
     curr_col += 1
 
+    # --------------------------------------------------------------------------
+    # [버튼 2] 플레이리스트 담기 (팝오버 창으로 내 플레이리스트 목록 표시)
+    # --------------------------------------------------------------------------
     if show_playlist_add and user_playlists:
         with cols[curr_col]:
             with st.popover("📂 플리 담기", use_container_width=True):
@@ -1194,6 +1327,9 @@ def render_track_row(
                             st.toast("이미 등록되어 있거나 추가 실패했습니다.")
         curr_col += 1
 
+    # --------------------------------------------------------------------------
+    # [버튼 3] 즐겨찾기 (토글 방식: ★ 담기 <-> ★ 해제)
+    # --------------------------------------------------------------------------
     if show_fav_toggle:
         with cols[curr_col]:
             is_fav_track = is_favorite(track.get("url", ""))
@@ -1203,6 +1339,9 @@ def render_track_row(
                 st.rerun()
         curr_col += 1
 
+    # --------------------------------------------------------------------------
+    # [버튼 4] 재생 대기열(+ Queue)에 현재 트랙 추가
+    # --------------------------------------------------------------------------
     if show_queue_add:
         with cols[curr_col]:
             if st.button("+ 대기열", key=f"{key_prefix}_q_{index}", use_container_width=True):
@@ -1210,11 +1349,15 @@ def render_track_row(
                 st.toast(f"'{title}' 대기열 추가 완료")
         curr_col += 1
 
+    # --------------------------------------------------------------------------
+    # [버튼 5] 트랙 삭제 (플레이리스트 상세 화면 등에서 조건부 활성화)
+    # --------------------------------------------------------------------------
     if show_delete_btn and on_delete:
         with cols[curr_col]:
             if st.button("삭제", key=f"{key_prefix}_d_{index}", use_container_width=True):
                 on_delete(track)
                 st.rerun()
+
 
 if not st.session_state.user:
     st.markdown("""
@@ -1431,7 +1574,12 @@ with deck_col_player:
                         if m and m.group(1) != current_vid_id and m.group(1) not in queue_vid_ids:
                             queue_vid_ids.append(m.group(1))
 
-            playlist_param = f"&playlist={','.join(queue_vid_ids)}" if queue_vid_ids else ""
+            if st.session_state.repeat_mode == "one":
+                playlist_param = f"&playlist={current_vid_id}&loop=1"
+            elif queue_vid_ids:
+                playlist_param = f"&playlist={','.join(queue_vid_ids)}"
+            else:
+                playlist_param = ""
 
             st.markdown(f'''
             <iframe id="ftube_audio_iframe" class="hidden-audio-frame"
@@ -1623,8 +1771,8 @@ with deck_col_player:
                     toggle_favorite(st.session_state.title, st.session_state.url)
                     st.rerun()
 
-        # --- MP3 Download Row (403 및 증발 버그 개선) ---
-        if is_active and st.session_state.url and YTDLP_AVAILABLE:
+        # --- MP3 Download Row (트랙 로드 시 항시 노출 & 상태 유지) ---
+        if bool(st.session_state.url) and YTDLP_AVAILABLE:
             st.markdown("""
             <div style="margin-top:10px;padding:10px 14px;background:rgba(15,23,42,0.5);
                         border:1px solid rgba(96,165,250,0.2);border-radius:12px;
@@ -1633,7 +1781,7 @@ with deck_col_player:
                     💾 MP3 EXPORT
                 </div>
                 <div style="font-size:0.78rem;color:#94a3b8;">
-                    현재 트랙을 192kbps MP3로 추출합니다. (변환 시 수십 초 소요)
+                    현재 트랙을 고음질 320kbps MP3로 추출합니다.
                 </div>
             </div>
             """, unsafe_allow_html=True)
@@ -1646,26 +1794,30 @@ with deck_col_player:
 
             dl_col_btn, dl_col_save = st.columns([1.2, 1.5])
             with dl_col_btn:
-                if st.button("⬇ MP3 변환하기", use_container_width=True, key="deck_mp3_download_btn"):
+                btn_label = "🔄 MP3 재변환" if st.session_state.get("dl_cached_bytes") else "⬇ MP3 변환하기"
+                if st.button(btn_label, use_container_width=True, key="deck_mp3_download_btn"):
                     dl_title = st.session_state.title or "audio"
-                    safe_filename = re.sub(r'[\\/:*?"<>|]', "", dl_title).strip() or "audio"
-                    with st.spinner(f"🔄 '{dl_title}' 변환 중... 잠시만 기다려."):
+                    safe_fn = re.sub(r'[\\/:*?"<>|]', "", dl_title).strip() or "audio"
+                    with st.spinner(f"🔄 '{dl_title}' 고음질 추출 중... (약 10~20초 소요)"):
                         data = download_mp3_from_youtube(st.session_state.url, dl_title)
                     if data:
                         st.session_state.dl_cached_bytes = data
-                        st.session_state.dl_cached_name = f"{safe_filename}.mp3"
-                        st.toast("변환 완료. 옆의 저장 버튼을 눌러.")
+                        st.session_state.dl_cached_name = f"{safe_fn}.mp3"
+                        st.toast("✅ MP3 변환 완료! 옆의 저장 버튼을 클릭하세요.")
+                        st.rerun()
 
             with dl_col_save:
                 if st.session_state.get("dl_cached_bytes"):
                     st.download_button(
-                        label=f"📥 '{st.session_state.dl_cached_name}' PC로 저장",
+                        label=f"📥 '{st.session_state.dl_cached_name}' 저장",
                         data=st.session_state.dl_cached_bytes,
                         file_name=st.session_state.dl_cached_name,
                         mime="audio/mpeg",
                         key="deck_mp3_save_btn",
                         use_container_width=True,
                     )
+                else:
+                    st.button("📥 변환 후 저장 가능", disabled=True, use_container_width=True, key="deck_mp3_save_disabled")
 
     else:
         st.markdown('<div class="video-cinema-deck">', unsafe_allow_html=True)
@@ -1685,7 +1837,12 @@ with deck_col_player:
                         if m and m.group(1) != current_vid_id and m.group(1) not in queue_vid_ids:
                             queue_vid_ids.append(m.group(1))
 
-            playlist_param = f"&playlist={','.join(queue_vid_ids)}" if queue_vid_ids else ""
+            if st.session_state.repeat_mode == "one":
+                playlist_param = f"&playlist={current_vid_id}&loop=1"
+            elif queue_vid_ids:
+                playlist_param = f"&playlist={','.join(queue_vid_ids)}"
+            else:
+                playlist_param = ""
 
             st.markdown(f'''
             <div class="video-wrapper">
@@ -1996,7 +2153,7 @@ with tab_rec:
         display_recs = [t for t in recs if t.get("is_music", True)] if is_mp3_mode else recs
         st.caption(f"'{keyword_label}' 기반 추천 ({len(display_recs)}곡)")
         for idx, trk in enumerate(display_recs):
-            render_track_row(idx, trk, key_prefix="rec", user_playlists=user_playlists)
+            render_track_row(idx, trk, key_prefix="rec", user_playlists=user_playlists, queue_source=display_recs)
 
 with tab_search:
     st.markdown('<div class="section-title">SEARCH MEDIA DATABASE</div>', unsafe_allow_html=True)
@@ -2015,7 +2172,7 @@ with tab_search:
         filtered_search = [t for t in raw_search if t.get("is_music", True)] if st.session_state.music_filter_only else raw_search
         st.caption(f"'{st.session_state.search_query}' 검색 결과: 총 {len(filtered_search)}건")
         for idx, trk in enumerate(filtered_search):
-            render_track_row(idx, trk, key_prefix="search", user_playlists=user_playlists)
+            render_track_row(idx, trk, key_prefix="search", user_playlists=user_playlists, queue_source=filtered_search)
 
 with tab_channel:
     st.markdown('<div class="section-title">SUBSCRIBED YOUTUBE CHANNELS & FEEDS</div>', unsafe_allow_html=True)
@@ -2087,7 +2244,7 @@ with tab_channel:
         else:
             st.caption(f"'{active_ch.get('channel_name')}' 업로드 영상 피드 ({len(channel_videos)}개)")
             for idx, trk in enumerate(channel_videos):
-                render_track_row(idx, trk, key_prefix="ch_feed", user_playlists=user_playlists)
+                render_track_row(idx, trk, key_prefix="ch_feed", user_playlists=user_playlists, queue_source=channel_videos)
 
 with tab_pl:
     st.markdown('<div class="section-title">MY PLAYLISTS</div>', unsafe_allow_html=True)
@@ -2126,6 +2283,10 @@ with tab_pl:
                     supabase.table("playlists").delete().eq("id", pl["id"]).execute()
                     st.rerun()
             if raw_items:
+                formatted_items = []
+                for item in raw_items:
+                    parsed = smart_parse_title(item["title"])
+                    formatted_items.append({"title": parsed["song"], "artist": parsed["artist"], "url": item["url"], "duration": item.get("duration", ""), "channel": item.get("channel", "")})
                 with st.expander(f"수록곡 관리 ({len(raw_items)}곡)"):
                     for item_idx, item in enumerate(raw_items):
                         sub_col_title, sub_col_play, sub_col_del = st.columns([4, 1, 1])
@@ -2133,8 +2294,7 @@ with tab_pl:
                             st.markdown(f"<div style='font-size:0.85rem;color:#e2e8f0;padding:6px 0;'>{item_idx+1:02d}. {item['title']} - <span style='color:#94a3b8;'>{item.get('artist', '')}</span></div>", unsafe_allow_html=True)
                         with sub_col_play:
                             if st.button("재생", key=f"pl_sub_play_{pl['id']}_{item_idx}", use_container_width=True):
-                                parsed = smart_parse_title(item["title"])
-                                play_track({"title": parsed["song"], "artist": parsed["artist"], "url": item["url"]})
+                                play_track(formatted_items[item_idx], queue_list=formatted_items, pos=item_idx)
                         with sub_col_del:
                             if st.button("제거", key=f"pl_sub_del_{pl['id']}_{item_idx}", use_container_width=True):
                                 remove_track_from_playlist(pl["id"], item["url"])
@@ -2153,7 +2313,7 @@ with tab_fav:
         if st.button(f"▶ 즐겨찾기 전체 재생 ({len(fav_list)}곡)", use_container_width=True, key="fav_play_all"):
             play_track(fav_queue[0], queue_list=fav_queue, pos=0)
         for idx, fav_trk in enumerate(fav_queue):
-            render_track_row(idx, fav_trk, key_prefix="fav", user_playlists=user_playlists, show_queue_add=True, show_fav_toggle=False, show_playlist_add=True, show_delete_btn=True, on_delete=lambda t: toggle_favorite(t["title"], t["url"]))
+            render_track_row(idx, fav_trk, key_prefix="fav", user_playlists=user_playlists, queue_source=fav_queue, show_queue_add=True, show_fav_toggle=False, show_playlist_add=True, show_delete_btn=True, on_delete=lambda t: toggle_favorite(t["title"], t["url"]))
 
 with tab_hist:
     st.markdown('<div class="section-title">PLAYBACK HISTORY</div>', unsafe_allow_html=True)
@@ -2165,16 +2325,20 @@ with tab_hist:
             if user_id:
                 supabase.table("history").delete().eq("user_id", user_id).execute()
                 st.rerun()
-        for idx, hist_item in enumerate(history_list):
+        hist_queue = []
+        for hist_item in history_list:
             parsed = smart_parse_title(hist_item["title"])
             is_m = is_music_track(hist_item["title"], tags=parsed["tags"])
-            hist_trk = {
+            hist_queue.append({
                 "title": parsed["song"],
                 "artist": f"{parsed['artist']} · {hist_item.get('watched_at', '')[:10]}",
-                "url": hist_item["url"], "tags": parsed["tags"],
+                "url": hist_item["url"],
+                "tags": parsed["tags"],
                 "is_music": is_m,
-            }
-            render_track_row(idx, hist_trk, key_prefix="hist", user_playlists=user_playlists, show_queue_add=True, show_fav_toggle=True, show_playlist_add=True, show_delete_btn=True, on_delete=lambda t, h_id=hist_item["id"]: supabase.table("history").delete().eq("id", h_id).execute())
+                "raw_hist_id": hist_item["id"],
+            })
+        for idx, hist_trk in enumerate(hist_queue):
+            render_track_row(idx, hist_trk, key_prefix="hist", user_playlists=user_playlists, queue_source=hist_queue, show_queue_add=True, show_fav_toggle=True, show_playlist_add=True, show_delete_btn=True, on_delete=lambda t, h_id=hist_trk["raw_hist_id"]: supabase.table("history").delete().eq("id", h_id).execute())
 
 with tab_url:
     st.markdown('<div class="section-title">DIRECT MEDIA STREAM LINK</div>', unsafe_allow_html=True)
