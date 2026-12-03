@@ -5,28 +5,96 @@ import json
 import os
 import random
 import re
+import sqlite3
 import tempfile
 import time
 import xml.etree.ElementTree as ET
 from collections import Counter
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from contextlib import contextmanager
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 import requests
 import streamlit as st
 import streamlit.components.v1 as components
 
 try:
+    import bcrypt
+    BCRYPT_AVAILABLE = True
+except ImportError:
+    BCRYPT_AVAILABLE = False
+
+try:
     import yt_dlp
     YTDLP_AVAILABLE = True
 except ImportError:
     YTDLP_AVAILABLE = False
-from supabase import Client, create_client
 
 st.set_page_config(page_title="FTUBE - Audio & Cinema", page_icon="🎵", layout="wide")
 
-SUPABASE_URL: str = st.secrets["SUPABASE_URL"]
-SUPABASE_KEY: str = st.secrets["SUPABASE_KEY"]
-supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
+DB_PATH: str = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ftube.db")
+
+
+@contextmanager
+def get_db_conn() -> Iterator[sqlite3.Connection]:
+    """로컬 SQLite 데이터베이스 연결 컨텍스트 매니저"""
+    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def init_db() -> None:
+    """로컬 SQLite 테이블 초기화"""
+    with get_db_conn() as conn:
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT UNIQUE NOT NULL,
+                password TEXT NOT NULL,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE IF NOT EXISTS favorites (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                url TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS playlists (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                name TEXT NOT NULL,
+                items TEXT NOT NULL DEFAULT '[]'
+            );
+            CREATE TABLE IF NOT EXISTS history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                url TEXT NOT NULL,
+                watched_at TEXT DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE TABLE IF NOT EXISTS channels (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                channel_id TEXT NOT NULL,
+                channel_name TEXT NOT NULL,
+                handle TEXT DEFAULT '',
+                avatar TEXT DEFAULT ''
+            );
+            CREATE TABLE IF NOT EXISTS keywords (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                keyword TEXT NOT NULL
+            );
+        """)
+
+
+init_db()
 
 # ==============================================================================
 # [섹션 1] 애플리케이션 기본 세션 상태 (Session State) 정의
@@ -35,7 +103,8 @@ supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 # ==============================================================================
 DEFAULT_SESSION_STATES: Dict[str, Any] = {
     "user": None,                   # 현재 로그인한 사용자 정보 (Dict)
-    "auth_mode": "login",           # 인증 화면 모드: "login" 또는 "signup"
+    "logged_out": False,            # 명시적 로그아웃 여부 (False면 로컬 기본 프로필 자동 진입)
+    "auth_mode": "login",           # 인증 화면 모드: "login" 또는 "register"
     "player_mode": "mp3",           # [수정 가능] 기본 플레이어 모드: "mp3" (오디오 데크) 또는 "video" (영상 화면)
     "music_filter_only": True,      # [수정 가능] 검색 시 음악만 필터링할지 여부 (기본 True)
     "url": "",                      # 현재 재생 중인 유튜브 URL
@@ -55,14 +124,14 @@ DEFAULT_SESSION_STATES: Dict[str, Any] = {
     "current_lyrics": None,         # 현재 곡의 가사 데이터
     "lcd_theme": "green",           # [수정 가능] 기본 테마 키: "green", "amber", "cyan", "purple", "ruby"
     "selected_channel_id": None,    # 채널 탐색 탭에서 선택된 채널 ID
-    "cached_playlists": None,       # Supabase 플레이리스트 캐시
-    "cached_favorites": None,       # Supabase 즐겨찾기 캐시
-    "cached_history": None,         # Supabase 최근 재생 기록 캐시
+    "cached_playlists": None,       # 로컬 DB 플레이리스트 캐시
+    "cached_favorites": None,       # 로컬 DB 즐겨찾기 캐시
+    "cached_history": None,         # 로컬 DB 최근 재생 기록 캐시
     "cached_channels": None,        # 구독 채널 목록 캐시
     "cached_keywords": None,        # 음악 필터링 키워드 캐시
     "cached_recommendations": None, # 추천 트랙 캐시
     "cached_rec_keyword": "",       # 추천 기준 키워드
-    "local_channels": [],           # 비로그인 시 로컬 임시 채널 저장소
+    "local_channels": [],           # 로컬 임시 채널 저장소
     "dl_cached_bytes": None,        # MP3 다운로드 캐시 바이너리
     "dl_cached_name": None,         # MP3 다운로드 캐시 파일명
     "dl_cached_url": "",            # MP3 다운로드 캐시 원본 URL
@@ -413,132 +482,272 @@ div[data-testid="stForm"] button:hover {{
 
 
 def hash_password(password: str) -> str:
+    if BCRYPT_AVAILABLE:
+        return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
     return hashlib.sha256(password.encode("utf-8")).hexdigest()
 
-def get_current_user_id() -> Optional[str]:
+
+def verify_password(password: str, stored_hash: str) -> bool:
+    if BCRYPT_AVAILABLE and stored_hash.startswith("$2"):
+        try:
+            return bcrypt.checkpw(password.encode("utf-8"), stored_hash.encode("utf-8"))
+        except Exception:
+            return False
+    return hashlib.sha256(password.encode("utf-8")).hexdigest() == stored_hash
+
+
+def clear_user_caches() -> None:
+    """사용자 전환/로그아웃 시 세션 캐시 초기화"""
+    for key in (
+        "cached_playlists", "cached_favorites", "cached_history",
+        "cached_channels", "cached_keywords", "cached_recommendations",
+    ):
+        st.session_state[key] = None
+    st.session_state.cached_rec_keyword = ""
+    st.session_state.selected_channel_id = None
+
+
+def get_or_create_local_user() -> Dict[str, Any]:
+    """기본 로컬 프로필('local') 조회 또는 자동 생성"""
+    with get_db_conn() as conn:
+        row = conn.execute("SELECT id, username FROM users WHERE username = ?", ("local",)).fetchone()
+        if not row:
+            cur = conn.execute(
+                "INSERT INTO users (username, password) VALUES (?, ?)",
+                ("local", hash_password("local")),
+            )
+            return {"id": cur.lastrowid, "username": "local"}
+        return {"id": row["id"], "username": row["username"]}
+
+
+def authenticate_user(username: str, password: str) -> Optional[Dict[str, Any]]:
+    with get_db_conn() as conn:
+        row = conn.execute(
+            "SELECT id, username, password FROM users WHERE username = ?",
+            (username,),
+        ).fetchone()
+    if row and verify_password(password, row["password"]):
+        return {"id": row["id"], "username": row["username"]}
+    return None
+
+
+def register_user(username: str, password: str) -> Tuple[bool, str]:
+    with get_db_conn() as conn:
+        existing = conn.execute("SELECT id FROM users WHERE username = ?", (username,)).fetchone()
+        if existing:
+            return False, "이미 존재하는 아이디입니다."
+        conn.execute(
+            "INSERT INTO users (username, password) VALUES (?, ?)",
+            (username, hash_password(password)),
+        )
+    return True, "가입이 완료되었습니다."
+
+
+if not st.session_state.get("logged_out") and st.session_state.get("user") is None:
+    st.session_state.user = get_or_create_local_user()
+
+
+def get_current_user_id() -> Optional[int]:
     user = st.session_state.get("user")
     return user["id"] if user else None
 
-def get_favorites(force_refresh: bool = False) -> List[Dict[str, Any]]:
+
+def _fetch_cached_rows(cache_key: str, query: str, params: Tuple[Any, ...], force_refresh: bool = False) -> List[Dict[str, Any]]:
     user_id = get_current_user_id()
     if not user_id:
         return []
-    if not force_refresh and st.session_state.get("cached_favorites") is not None:
-        return st.session_state.cached_favorites
+    if not force_refresh and st.session_state.get(cache_key) is not None:
+        return st.session_state[cache_key]
     try:
-        res = supabase.table("favorites").select("*").eq("user_id", user_id).order("id", desc=True).execute()
-        st.session_state.cached_favorites = res.data or []
+        with get_db_conn() as conn:
+            rows = conn.execute(query, params).fetchall()
+        st.session_state[cache_key] = [dict(r) for r in rows]
     except Exception:
-        st.session_state.cached_favorites = st.session_state.get("cached_favorites") or []
-    return st.session_state.cached_favorites
+        st.session_state[cache_key] = st.session_state.get(cache_key) or []
+    return st.session_state[cache_key]
+
+
+def get_favorites(force_refresh: bool = False) -> List[Dict[str, Any]]:
+    user_id = get_current_user_id()
+    return _fetch_cached_rows(
+        "cached_favorites",
+        "SELECT * FROM favorites WHERE user_id = ? ORDER BY id DESC",
+        (user_id,),
+        force_refresh=force_refresh,
+    )
+
 
 def toggle_favorite(title: str, url: str) -> None:
     user_id = get_current_user_id()
     if not user_id or not url:
         return
     try:
-        existing = supabase.table("favorites").select("id").eq("user_id", user_id).eq("url", url).execute()
-        if existing.data:
-            supabase.table("favorites").delete().eq("id", existing.data[0]["id"]).execute()
-        else:
-            supabase.table("favorites").insert({"user_id": user_id, "title": title, "url": url}).execute()
+        with get_db_conn() as conn:
+            existing = conn.execute(
+                "SELECT id FROM favorites WHERE user_id = ? AND url = ?",
+                (user_id, url),
+            ).fetchone()
+            if existing:
+                conn.execute("DELETE FROM favorites WHERE id = ?", (existing["id"],))
+            else:
+                conn.execute(
+                    "INSERT INTO favorites (user_id, title, url) VALUES (?, ?, ?)",
+                    (user_id, title, url),
+                )
     except Exception:
         pass
     get_favorites(force_refresh=True)
 
+
 def is_favorite(url: str) -> bool:
     if not url:
         return False
-    favs = get_favorites()
-    return any(f.get("url") == url for f in favs)
+    return any(f.get("url") == url for f in get_favorites())
+
 
 def get_playlists(force_refresh: bool = False) -> List[Dict[str, Any]]:
     user_id = get_current_user_id()
+    return _fetch_cached_rows(
+        "cached_playlists",
+        "SELECT * FROM playlists WHERE user_id = ? ORDER BY id DESC",
+        (user_id,),
+        force_refresh=force_refresh,
+    )
+
+
+def create_playlist(name: str, items: Optional[List[Dict[str, Any]]] = None) -> bool:
+    user_id = get_current_user_id()
+    if not user_id or not name.strip():
+        return False
+    with get_db_conn() as conn:
+        conn.execute(
+            "INSERT INTO playlists (user_id, name, items) VALUES (?, ?, ?)",
+            (user_id, name.strip(), json.dumps(items or [], ensure_ascii=False)),
+        )
+    get_playlists(force_refresh=True)
+    return True
+
+
+def delete_playlist(playlist_id: int) -> None:
+    user_id = get_current_user_id()
     if not user_id:
-        return []
-    if not force_refresh and st.session_state.get("cached_playlists") is not None:
-        return st.session_state.cached_playlists
-    try:
-        res = supabase.table("playlists").select("*").eq("user_id", user_id).order("id", desc=True).execute()
-        st.session_state.cached_playlists = res.data or []
-    except Exception:
-        st.session_state.cached_playlists = st.session_state.get("cached_playlists") or []
-    return st.session_state.cached_playlists
+        return
+    with get_db_conn() as conn:
+        conn.execute("DELETE FROM playlists WHERE id = ? AND user_id = ?", (playlist_id, user_id))
+    get_playlists(force_refresh=True)
+
 
 def add_track_to_playlist(playlist_id: int, track: Dict[str, Any]) -> bool:
     user_id = get_current_user_id()
     if not user_id:
         return False
-    res = supabase.table("playlists").select("*").eq("id", playlist_id).eq("user_id", user_id).execute()
-    if not res.data:
-        return False
-    playlist = res.data[0]
-    items = json.loads(playlist.get("items") or "[]")
-    if any(item.get("url") == track.get("url") for item in items):
-        return False
-    items.append({
-        "title": track.get("title") or track.get("raw_title", "Track"),
-        "artist": track.get("artist", "Unknown Artist"),
-        "url": track.get("url", ""),
-        "duration": track.get("duration", ""),
-        "channel": track.get("channel", ""),
-    })
-    supabase.table("playlists").update({"items": json.dumps(items, ensure_ascii=False)}).eq("id", playlist_id).execute()
+    with get_db_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM playlists WHERE id = ? AND user_id = ?",
+            (playlist_id, user_id),
+        ).fetchone()
+        if not row:
+            return False
+        items = json.loads(row["items"] or "[]")
+        if any(item.get("url") == track.get("url") for item in items):
+            return False
+        items.append({
+            "title": track.get("title") or track.get("raw_title", "Track"),
+            "artist": track.get("artist", "Unknown Artist"),
+            "url": track.get("url", ""),
+            "duration": track.get("duration", ""),
+            "channel": track.get("channel", ""),
+        })
+        conn.execute(
+            "UPDATE playlists SET items = ? WHERE id = ?",
+            (json.dumps(items, ensure_ascii=False), playlist_id),
+        )
     get_playlists(force_refresh=True)
     return True
+
 
 def remove_track_from_playlist(playlist_id: int, track_url: str) -> None:
     user_id = get_current_user_id()
     if not user_id:
         return
-    res = supabase.table("playlists").select("*").eq("id", playlist_id).eq("user_id", user_id).execute()
-    if not res.data:
-        return
-    items = json.loads(res.data[0].get("items") or "[]")
-    updated_items = [item for item in items if item.get("url") != track_url]
-    supabase.table("playlists").update({"items": json.dumps(updated_items, ensure_ascii=False)}).eq("id", playlist_id).execute()
+    with get_db_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM playlists WHERE id = ? AND user_id = ?",
+            (playlist_id, user_id),
+        ).fetchone()
+        if not row:
+            return
+        items = json.loads(row["items"] or "[]")
+        updated_items = [item for item in items if item.get("url") != track_url]
+        conn.execute(
+            "UPDATE playlists SET items = ? WHERE id = ?",
+            (json.dumps(updated_items, ensure_ascii=False), playlist_id),
+        )
     get_playlists(force_refresh=True)
+
 
 def get_history(limit: int = 50, force_refresh: bool = False) -> List[Dict[str, Any]]:
     user_id = get_current_user_id()
-    if not user_id:
-        return []
-    if not force_refresh and st.session_state.get("cached_history") is not None:
-        return st.session_state.cached_history
+    return _fetch_cached_rows(
+        "cached_history",
+        "SELECT * FROM history WHERE user_id = ? ORDER BY watched_at DESC, id DESC LIMIT ?",
+        (user_id, limit),
+        force_refresh=force_refresh,
+    )
+
+
+def add_history(title: str, url: str) -> None:
+    user_id = get_current_user_id()
+    if not user_id or not url:
+        return
     try:
-        res = supabase.table("history").select("*").eq("user_id", user_id).order("watched_at", desc=True).limit(limit).execute()
-        st.session_state.cached_history = res.data or []
+        with get_db_conn() as conn:
+            conn.execute(
+                "INSERT INTO history (user_id, title, url) VALUES (?, ?, ?)",
+                (user_id, title, url),
+            )
+        st.session_state.cached_history = None
     except Exception:
-        st.session_state.cached_history = st.session_state.get("cached_history") or []
-    return st.session_state.cached_history
+        pass
+
+
+def delete_history_item(history_id: int) -> None:
+    user_id = get_current_user_id()
+    if not user_id:
+        return
+    with get_db_conn() as conn:
+        conn.execute("DELETE FROM history WHERE id = ? AND user_id = ?", (history_id, user_id))
+    get_history(force_refresh=True)
+
+
+def clear_history() -> None:
+    user_id = get_current_user_id()
+    if not user_id:
+        return
+    with get_db_conn() as conn:
+        conn.execute("DELETE FROM history WHERE user_id = ?", (user_id,))
+    get_history(force_refresh=True)
+
 
 def get_keywords(force_refresh: bool = False) -> List[Dict[str, Any]]:
     user_id = get_current_user_id()
-    if not user_id:
-        return []
-    if not force_refresh and st.session_state.get("cached_keywords") is not None:
-        return st.session_state.cached_keywords
-    try:
-        res = supabase.table("keywords").select("*").eq("user_id", user_id).execute()
-        st.session_state.cached_keywords = res.data or []
-    except Exception:
-        st.session_state.cached_keywords = st.session_state.get("cached_keywords") or []
-    return st.session_state.cached_keywords
+    return _fetch_cached_rows(
+        "cached_keywords",
+        "SELECT * FROM keywords WHERE user_id = ?",
+        (user_id,),
+        force_refresh=force_refresh,
+    )
+
 
 def get_user_channels(force_refresh: bool = False) -> List[Dict[str, Any]]:
     user_id = get_current_user_id()
-    if not user_id:
-        return []
-    if not force_refresh and st.session_state.get("cached_channels") is not None:
-        return st.session_state.cached_channels
-    try:
-        res = supabase.table("channels").select("*").eq("user_id", user_id).order("id", desc=True).execute()
-        st.session_state.cached_channels = res.data or []
-    except Exception:
-        if "local_channels" not in st.session_state:
-            st.session_state.local_channels = []
-        st.session_state.cached_channels = st.session_state.local_channels
-    return st.session_state.cached_channels
+    return _fetch_cached_rows(
+        "cached_channels",
+        "SELECT * FROM channels WHERE user_id = ? ORDER BY id DESC",
+        (user_id,),
+        force_refresh=force_refresh,
+    )
+
 
 def add_user_channel(channel_info: Dict[str, Any]) -> bool:
     user_id = get_current_user_id()
@@ -547,37 +756,30 @@ def add_user_channel(channel_info: Dict[str, Any]) -> bool:
     curr_channels = get_user_channels()
     if any(c.get("channel_id") == channel_info["channel_id"] for c in curr_channels):
         return False
-    try:
-        supabase.table("channels").insert({
-            "user_id": user_id,
-            "channel_id": channel_info["channel_id"],
-            "channel_name": channel_info.get("name", "Unknown Channel"),
-            "handle": channel_info.get("handle", ""),
-            "avatar": channel_info.get("avatar", ""),
-        }).execute()
-    except Exception:
-        if "local_channels" not in st.session_state:
-            st.session_state.local_channels = []
-        st.session_state.local_channels.insert(0, {
-            "id": int(time.time()),
-            "user_id": user_id,
-            "channel_id": channel_info["channel_id"],
-            "channel_name": channel_info.get("name", "Unknown Channel"),
-            "handle": channel_info.get("handle", ""),
-            "avatar": channel_info.get("avatar", ""),
-        })
+    with get_db_conn() as conn:
+        conn.execute(
+            "INSERT INTO channels (user_id, channel_id, channel_name, handle, avatar) VALUES (?, ?, ?, ?, ?)",
+            (
+                user_id,
+                channel_info["channel_id"],
+                channel_info.get("name", "Unknown Channel"),
+                channel_info.get("handle", ""),
+                channel_info.get("avatar", ""),
+            ),
+        )
     get_user_channels(force_refresh=True)
     return True
+
 
 def remove_user_channel(channel_id: str) -> None:
     user_id = get_current_user_id()
     if not user_id:
         return
-    try:
-        supabase.table("channels").delete().eq("user_id", user_id).eq("channel_id", channel_id).execute()
-    except Exception:
-        if "local_channels" in st.session_state:
-            st.session_state.local_channels = [c for c in st.session_state.local_channels if c.get("channel_id") != channel_id]
+    with get_db_conn() as conn:
+        conn.execute(
+            "DELETE FROM channels WHERE user_id = ? AND channel_id = ?",
+            (user_id, channel_id),
+        )
     get_user_channels(force_refresh=True)
 
 def resolve_youtube_channel(channel_input: str) -> Optional[Dict[str, Any]]:
@@ -982,8 +1184,11 @@ def download_mp3_from_youtube(youtube_url: str, title: str) -> Optional[bytes]:
             break
 
     # Streamlit Secrets에 저장된 쿠키가 있는 경우
-    if not cookie_path and "YOUTUBE_COOKIES" in st.secrets:
-        secret_cookies = st.secrets["YOUTUBE_COOKIES"]
+    if not cookie_path:
+        try:
+            secret_cookies = st.secrets.get("YOUTUBE_COOKIES", "")
+        except Exception:
+            secret_cookies = ""
         if secret_cookies and secret_cookies.strip():
             secret_cp = os.path.join(tmpdir, "secrets_cookies.txt")
             with open(secret_cp, "w", encoding="utf-8") as cf:
@@ -1170,17 +1375,7 @@ def play_track(track: Dict[str, Any], queue_list: Optional[List[Dict[str, Any]]]
             curr_queue.append(track)
             st.session_state.queue = curr_queue
             st.session_state.queue_index = len(curr_queue) - 1
-    user_id = get_current_user_id()
-    if user_id and track_url:
-        try:
-            supabase.table("history").insert({
-                "user_id": user_id,
-                "title": f"{track_title} - {track_artist}",
-                "url": track_url,
-            }).execute()
-            st.session_state.cached_history = None
-        except Exception:
-            pass
+    add_history(f"{track_title} - {track_artist}", track_url)
     st.rerun()
 
 def play_next() -> None:
@@ -1411,15 +1606,22 @@ if not st.session_state.user:
                         st.warning("아이디와 비밀번호를 입력해주세요.")
                     else:
                         try:
-                            res = supabase.table("users").select("*").eq("username", username).eq("password", hash_password(password)).execute()
-                            if res.data:
-                                st.session_state.user = {"id": res.data[0]["id"], "username": res.data[0]["username"]}
+                            authed_user = authenticate_user(username, password)
+                            if authed_user:
+                                clear_user_caches()
+                                st.session_state.user = authed_user
+                                st.session_state.logged_out = False
                                 st.rerun()
                             else:
                                 st.error("아이디 또는 비밀번호가 일치하지 않습니다.")
                         except Exception as e:
-                            st.error(f"⚠️ Supabase 데이터베이스 연결 실패: {e}")
-                            st.info("💡 Supabase 대시보드에서 프로젝트가 Paused(일시정지) 상태인지, 또는 Secrets의 SUPABASE_KEY가 유효한지 확인해주세요.")
+                            st.error(f"⚠️ 로컬 데이터베이스 오류: {e}")
+            st.markdown("<div style='height: 4px;'></div>", unsafe_allow_html=True)
+            if st.button("로컬 기본 프로필로 바로 시작", use_container_width=True, type="primary"):
+                clear_user_caches()
+                st.session_state.user = get_or_create_local_user()
+                st.session_state.logged_out = False
+                st.rerun()
             st.markdown("<div style='height: 4px;'></div>", unsafe_allow_html=True)
             if st.button("계정 생성 (회원가입)", use_container_width=True):
                 st.session_state.auth_mode = "register"
@@ -1428,7 +1630,7 @@ if not st.session_state.user:
             st.markdown("""
             <div style="text-align: center; margin-top: 4px; margin-bottom: 12px;">
                 <div style="font-size: 1.25rem; font-weight: 800; background: linear-gradient(135deg, #38bdf8, #818cf8); -webkit-background-clip: text; -webkit-text-fill-color: transparent; margin-bottom: 2px;">✨ 새 계정 등록</div>
-                <div style="font-family: 'Share Tech Mono', monospace; font-size: 0.74rem; color: #94a3b8; letter-spacing: 0.05em;">플레이리스트와 즐겨찾기를 저장하세요</div>
+                <div style="font-family: 'Share Tech Mono', monospace; font-size: 0.74rem; color: #94a3b8; letter-spacing: 0.05em;">로컬 프로필별 플레이리스트와 즐겨찾기를 저장하세요</div>
             </div>
             """, unsafe_allow_html=True)
             with st.form("reg_form"):
@@ -1444,17 +1646,15 @@ if not st.session_state.user:
                         st.error("비밀번호가 일치하지 않습니다.")
                     else:
                         try:
-                            existing_user = supabase.table("users").select("id").eq("username", username).execute()
-                            if existing_user.data:
-                                st.error("이미 존재하는 아이디입니다.")
-                            else:
-                                supabase.table("users").insert({"username": username, "password": hash_password(password)}).execute()
-                                st.success("가입이 완료되었습니다.")
+                            ok, msg = register_user(username, password)
+                            if ok:
+                                st.success(msg)
                                 st.session_state.auth_mode = "login"
                                 st.rerun()
+                            else:
+                                st.error(msg)
                         except Exception as e:
-                            st.error(f"⚠️ 회원가입 처리 실패 (DB 오류): {e}")
-                            st.info("💡 Supabase 대시보드에서 프로젝트 상태와 users 테이블 설정을 확인해주세요.")
+                            st.error(f"⚠️ 회원가입 처리 실패 (로컬 DB 오류): {e}")
             st.markdown("<div style='height: 4px;'></div>", unsafe_allow_html=True)
             if st.button("로그인 화면으로", use_container_width=True):
                 st.session_state.auth_mode = "login"
@@ -1502,7 +1702,9 @@ with head_col_user:
 
 with head_col_out:
     if st.button("로그아웃", use_container_width=True, key="header_logout_btn"):
+        clear_user_caches()
         st.session_state.user = None
+        st.session_state.logged_out = True
         st.rerun()
 
 current_title = st.session_state.title or "NO TRACK LOADED"
@@ -1559,25 +1761,9 @@ with deck_col_player:
         """, unsafe_allow_html=True)
 
         if is_active and current_vid_id:
-            # 대기열 비디오 ID 추출 (백그라운드 탭에서도 끊김 없이 연속 재생되도록 유튜브 내장 플레이리스트 파라미터 구성)
-            queue_vid_ids = []
-            if st.session_state.queue:
-                q_len = len(st.session_state.queue)
-                curr_idx = st.session_state.queue_index
-                for i in range(curr_idx + 1, min(curr_idx + 20, q_len)):
-                    m = re.search(r"(?:v=|youtu\.be/)([A-Za-z0-9_-]{11})", st.session_state.queue[i].get("url", ""))
-                    if m and m.group(1) != current_vid_id:
-                        queue_vid_ids.append(m.group(1))
-                if st.session_state.repeat_mode == "all" and curr_idx > 0:
-                    for i in range(0, min(curr_idx, 10)):
-                        m = re.search(r"(?:v=|youtu\.be/)([A-Za-z0-9_-]{11})", st.session_state.queue[i].get("url", ""))
-                        if m and m.group(1) != current_vid_id and m.group(1) not in queue_vid_ids:
-                            queue_vid_ids.append(m.group(1))
-
+            # 1곡 반복 모드일 때만 YouTube 내장 반복 파라미터 적용 (대기열 곡 목록을 넘기면 YouTube가 다음 곡부터 재생하는 버그 방지)
             if st.session_state.repeat_mode == "one":
                 playlist_param = f"&playlist={current_vid_id}&loop=1"
-            elif queue_vid_ids:
-                playlist_param = f"&playlist={','.join(queue_vid_ids)}"
             else:
                 playlist_param = ""
 
@@ -1681,36 +1867,13 @@ with deck_col_player:
                             }},
                             onStateChange: function(e) {{
                                 if (e.data === 0) {{
-                                    // 노래 종료 시
+                                    // 노래 정상 종료 시 대기열의 다음 곡으로 이동
                                     sessionStorage.removeItem("ftube_play_pos_" + vid);
                                     if (window._ftubeSaveLoop) clearInterval(window._ftubeSaveLoop);
                                     if (window._ftubeFallbackTimer) clearTimeout(window._ftubeFallbackTimer);
                                     ftube_trigger_next();
-                                }} else if (e.data === 1) {{
-                                    // 유튜브 내부 플레이리스트로 다음 곡이 시작된 경우 동기화
-                                    try {{
-                                        var curData = e.target.getVideoData();
-                                        if (curData && curData.video_id && curData.video_id !== vid) {{
-                                            ftube_trigger_next();
-                                        }}
-                                    }} catch(err) {{}}
                                 }}
                             }}
-                        }}
-                    }});
-                }}
-
-                // 탭으로 다시 돌아왔을 때 재생 상태 동기화 리스너
-                if (!window._ftubeVisibilityHooked) {{
-                    window._ftubeVisibilityHooked = true;
-                    document.addEventListener("visibilitychange", function() {{
-                        if (!document.hidden && window._ftubePlayer) {{
-                            try {{
-                                var curData = window._ftubePlayer.getVideoData();
-                                if (curData && curData.video_id && curData.video_id !== window._ftubeVid) {{
-                                    ftube_trigger_next();
-                                }}
-                            }} catch(e) {{}}
                         }}
                     }});
                 }}
@@ -1822,25 +1985,9 @@ with deck_col_player:
     else:
         st.markdown('<div class="video-cinema-deck">', unsafe_allow_html=True)
         if is_active and current_vid_id:
-            # 대기열 비디오 ID 추출
-            queue_vid_ids = []
-            if st.session_state.queue:
-                q_len = len(st.session_state.queue)
-                curr_idx = st.session_state.queue_index
-                for i in range(curr_idx + 1, min(curr_idx + 20, q_len)):
-                    m = re.search(r"(?:v=|youtu\.be/)([A-Za-z0-9_-]{11})", st.session_state.queue[i].get("url", ""))
-                    if m and m.group(1) != current_vid_id:
-                        queue_vid_ids.append(m.group(1))
-                if st.session_state.repeat_mode == "all" and curr_idx > 0:
-                    for i in range(0, min(curr_idx, 10)):
-                        m = re.search(r"(?:v=|youtu\.be/)([A-Za-z0-9_-]{11})", st.session_state.queue[i].get("url", ""))
-                        if m and m.group(1) != current_vid_id and m.group(1) not in queue_vid_ids:
-                            queue_vid_ids.append(m.group(1))
-
+            # 1곡 반복 모드일 때만 YouTube 내장 반복 파라미터 적용 (대기열 곡 목록을 넘기면 YouTube가 다음 곡부터 재생하는 버그 방지)
             if st.session_state.repeat_mode == "one":
                 playlist_param = f"&playlist={current_vid_id}&loop=1"
-            elif queue_vid_ids:
-                playlist_param = f"&playlist={','.join(queue_vid_ids)}"
             else:
                 playlist_param = ""
 
@@ -1928,33 +2075,13 @@ with deck_col_player:
                             }},
                             onStateChange: function(e) {{
                                 if (e.data === 0) {{
+                                    // 비디오 정상 종료 시 대기열의 다음 곡으로 이동
                                     sessionStorage.removeItem("ftube_play_pos_" + vid);
                                     if (window._ftubeVideoSaveLoop) clearInterval(window._ftubeVideoSaveLoop);
                                     if (window._ftubeVideoFallbackTimer) clearTimeout(window._ftubeVideoFallbackTimer);
                                     ftube_trigger_next();
-                                }} else if (e.data === 1) {{
-                                    try {{
-                                        var curData = e.target.getVideoData();
-                                        if (curData && curData.video_id && curData.video_id !== vid) {{
-                                            ftube_trigger_next();
-                                        }}
-                                    }} catch(err) {{}}
                                 }}
                             }}
-                        }}
-                    }});
-                }}
-
-                if (!window._ftubeVideoVisibilityHooked) {{
-                    window._ftubeVideoVisibilityHooked = true;
-                    document.addEventListener("visibilitychange", function() {{
-                        if (!document.hidden && window._ftubeVideoPlayer) {{
-                            try {{
-                                var curData = window._ftubeVideoPlayer.getVideoData();
-                                if (curData && curData.video_id && curData.video_id !== window._ftubeVideoVid) {{
-                                    ftube_trigger_next();
-                                }}
-                            }} catch(e) {{}}
                         }}
                     }});
                 }}
@@ -2078,8 +2205,7 @@ with deck_col_queue:
                     if not save_pl_name.strip():
                         st.warning("이름을 입력해주세요.")
                     else:
-                        user_id = get_current_user_id()
-                        if user_id:
+                        if get_current_user_id():
                             formatted_items = []
                             for q_item in st.session_state.queue:
                                 formatted_items.append({
@@ -2089,14 +2215,9 @@ with deck_col_queue:
                                     "duration": q_item.get("duration", ""),
                                     "channel": q_item.get("channel", ""),
                                 })
-                            supabase.table("playlists").insert({
-                                "user_id": user_id,
-                                "name": save_pl_name.strip(),
-                                "items": json.dumps(formatted_items, ensure_ascii=False),
-                            }).execute()
-                            get_playlists(force_refresh=True)
-                            st.toast(f"'{save_pl_name.strip()}' 플레이리스트로 저장되었습니다!")
-                            st.rerun()
+                            if create_playlist(save_pl_name.strip(), formatted_items):
+                                st.toast(f"'{save_pl_name.strip()}' 플레이리스트로 저장되었습니다!")
+                                st.rerun()
         with col_q_shuf:
             if st.button("🔀 섞기", use_container_width=True, key="shuf_deck_queue_btn"):
                 random.shuffle(st.session_state.queue)
@@ -2251,9 +2372,7 @@ with tab_pl:
     with st.form("new_playlist_form"):
         new_pl_name = st.text_input("", placeholder="새 플레이리스트 이름", label_visibility="collapsed")
         if st.form_submit_button("+ 새 플레이리스트 만들기", use_container_width=True) and new_pl_name.strip():
-            user_id = get_current_user_id()
-            if user_id:
-                supabase.table("playlists").insert({"user_id": user_id, "name": new_pl_name.strip(), "items": "[]"}).execute()
+            if create_playlist(new_pl_name.strip()):
                 st.rerun()
     if not user_playlists:
         st.markdown('<div class="empty-msg">생성된 플레이리스트가 없습니다.</div>', unsafe_allow_html=True)
@@ -2280,7 +2399,7 @@ with tab_pl:
                     play_track(formatted_items[0], queue_list=formatted_items, pos=0)
             with col_delete_pl:
                 if st.button("삭제", key=f"pl_delete_{pl['id']}", use_container_width=True):
-                    supabase.table("playlists").delete().eq("id", pl["id"]).execute()
+                    delete_playlist(pl["id"])
                     st.rerun()
             if raw_items:
                 formatted_items = []
@@ -2321,10 +2440,8 @@ with tab_hist:
         st.markdown('<div class="empty-msg">청취 기록이 없습니다.</div>', unsafe_allow_html=True)
     else:
         if st.button("기록 전체 삭제", key="clear_history_btn"):
-            user_id = get_current_user_id()
-            if user_id:
-                supabase.table("history").delete().eq("user_id", user_id).execute()
-                st.rerun()
+            clear_history()
+            st.rerun()
         hist_queue = []
         for hist_item in history_list:
             parsed = smart_parse_title(hist_item["title"])
@@ -2338,7 +2455,7 @@ with tab_hist:
                 "raw_hist_id": hist_item["id"],
             })
         for idx, hist_trk in enumerate(hist_queue):
-            render_track_row(idx, hist_trk, key_prefix="hist", user_playlists=user_playlists, queue_source=hist_queue, show_queue_add=True, show_fav_toggle=True, show_playlist_add=True, show_delete_btn=True, on_delete=lambda t, h_id=hist_trk["raw_hist_id"]: supabase.table("history").delete().eq("id", h_id).execute())
+            render_track_row(idx, hist_trk, key_prefix="hist", user_playlists=user_playlists, queue_source=hist_queue, show_queue_add=True, show_fav_toggle=True, show_playlist_add=True, show_delete_btn=True, on_delete=lambda t, h_id=hist_trk["raw_hist_id"]: delete_history_item(h_id))
 
 with tab_url:
     st.markdown('<div class="section-title">DIRECT MEDIA STREAM LINK</div>', unsafe_allow_html=True)

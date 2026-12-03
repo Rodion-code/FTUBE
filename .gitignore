@@ -11,6 +11,11 @@ __pycache__/
 cookies.txt
 *.cookie
 
+# Local SQLite Database
+ftube.db
+*.db
+*.db-journal
+
 # Temporary Downloads
 downloads/
 ftube_dl_*/
