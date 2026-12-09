@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FTUBE - Audio &amp; Cinema</title>
+  <link rel="icon" href="/favicon.ico" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Share+Tech+Mono&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div id="toast-container" class="toast-container"></div>
+
+  <!-- Auth Screen -->
+  <div id="auth-view" class="app-shell hidden">
+    <header class="ftube-top-bar">
+      <div class="brand-group">
+        <div class="brand-logo-text">🎵 FTUBE <span>HYBRID</span></div>
+        <div class="brand-tag">AUDIO &amp; CINEMA</div>
+      </div>
+      <div class="mode-indicator-pill">
+        <span class="beacon-dot"></span>
+        <span id="auth-backend-badge">HIGH-RES AUDIO ENGINE</span>
+      </div>
+    </header>
+
+    <div class="auth-center">
+      <div class="auth-card">
+        <div id="auth-header-login">
+          <div class="auth-title">✨ 플레이어 로그인</div>
+          <div class="auth-subtitle">FTUBE 미디어 엔진에 오신 것을 환영합니다</div>
+        </div>
+        <div id="auth-header-register" class="hidden">
+          <div class="auth-title">✨ 새 계정 등록</div>
+          <div class="auth-subtitle">플레이리스트와 즐겨찾기를 클라우드에 저장하세요</div>
+        </div>
+
+        <form id="login-form" class="auth-form">
+          <label class="field-label">아이디</label>
+          <input id="login-username" type="text" class="text-input" placeholder="아이디 입력" autocomplete="username" required />
+          <label class="field-label">비밀번호</label>
+          <input id="login-password" type="password" class="text-input" placeholder="비밀번호 입력" autocomplete="current-password" required />
+          <div id="login-error" class="inline-error hidden"></div>
+          <button type="submit" class="btn btn-primary btn-full">로그인</button>
+        </form>
+
+        <form id="register-form" class="auth-form hidden">
+          <label class="field-label">아이디</label>
+          <input id="reg-username" type="text" class="text-input" placeholder="사용할 아이디" autocomplete="username" required />
+          <label class="field-label">비밀번호</label>
+          <input id="reg-password" type="password" class="text-input" placeholder="비밀번호" autocomplete="new-password" required />
+          <label class="field-label">비밀번호 확인</label>
+          <input id="reg-password-confirm" type="password" class="text-input" placeholder="비밀번호 재입력" autocomplete="new-password" required />
+          <div id="reg-error" class="inline-error hidden"></div>
+          <button type="submit" class="btn btn-primary btn-full">가입하기</button>
+        </form>
+
+        <div class="auth-actions">
+          <button id="btn-local-start" type="button" class="btn btn-accent btn-full">로컬 기본 프로필로 바로 시작</button>
+          <button id="btn-toggle-auth-mode" type="button" class="btn btn-ghost btn-full">계정 생성 (회원가입)</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main Player App -->
+  <div id="main-view" class="app-shell hidden">
+    <header class="ftube-top-bar main-header">
+      <div class="brand-group">
+        <div class="brand-logo-text">🎵 FTUBE <span id="header-mode-suffix">.MP3 DAP</span></div>
+      </div>
+
+      <div class="header-controls">
+        <div class="theme-dropdown-wrap">
+          <button id="btn-theme-menu" type="button" class="btn btn-ghost btn-sm">🎨 THEME: <span id="theme-name-label">GREEN</span></button>
+          <div id="theme-menu" class="popover-menu hidden">
+            <div class="popover-caption">LCD 백라이트 테마 변경</div>
+            <div id="theme-options"></div>
+          </div>
+        </div>
+
+        <button id="btn-mode-switch" type="button" class="btn btn-mode btn-sm">🎬 영상 모드로 전환</button>
+
+        <div class="user-pill-group">
+          <div class="mode-indicator-pill">
+            <span id="header-beacon" class="beacon-dot"></span>
+            <span id="header-mode-pill">MP3 DAP</span>
+          </div>
+          <div class="user-label">USER: <b id="header-username">local</b></div>
+        </div>
+
+        <button id="btn-logout" type="button" class="btn btn-ghost btn-sm">로그아웃</button>
+      </div>
+    </header>
+
+    <!-- Top Player + Queue Grid -->
+    <section class="deck-grid">
+      <div class="deck-left">
+        <!-- Single Persistent YouTube Player Container (hidden in MP3 mode, visible in Video mode) -->
+        <div id="yt-stage" class="video-cinema-deck is-audio-hidden">
+          <div class="video-wrapper">
+            <div id="yt-player-mount"></div>
+            <div id="video-placeholder" class="video-placeholder">
+              <div class="placeholder-icon">🎬</div>
+              <div>NO VIDEO LOADED // SELECT A TRACK BELOW</div>
+            </div>
+          </div>
+          <div id="video-meta-bar" class="video-meta-bar hidden">
+            <div>
+              <div id="video-title-text" class="video-title-text">NO TRACK LOADED</div>
+              <div id="video-channel-text" class="video-channel-text">STANDBY MODE</div>
+            </div>
+            <div class="mode-indicator-pill">
+              <span class="beacon-dot video-mode"></span>
+              <span id="video-pos-badge">NOW PLAYING [00/00]</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- MP3 Retro LCD Screen -->
+        <div id="mp3-deck" class="mp3-device-deck">
+          <div class="mp3-lcd-screen">
+            <div class="lcd-top-bar">
+              <div id="lcd-status" class="lcd-status-idle">■ STANDBY</div>
+              <div id="lcd-pos" class="lcd-meta-badge">TRK [00/00]</div>
+              <div class="lcd-codec">AUDIO · 320 KBPS · STEREO</div>
+            </div>
+
+            <div class="lcd-main-info">
+              <div id="lcd-title" class="lcd-track-title">🎵 NO TRACK LOADED</div>
+              <div id="lcd-artist" class="lcd-artist-name">ARTIST // STANDBY MODE</div>
+            </div>
+
+            <div class="lcd-lyrics-box">
+              <div id="lcd-lyrics-line" class="lcd-lyrics-text">[ STANDBY // SELECT A TRACK TO PLAY ]</div>
+            </div>
+
+            <div id="lcd-eq" class="lcd-eq-wrap">
+              <div class="lcd-eq-bar"></div><div class="lcd-eq-bar"></div><div class="lcd-eq-bar"></div><div class="lcd-eq-bar"></div>
+              <div class="lcd-eq-bar"></div><div class="lcd-eq-bar"></div><div class="lcd-eq-bar"></div><div class="lcd-eq-bar"></div>
+              <div class="lcd-eq-bar"></div><div class="lcd-eq-bar"></div><div class="lcd-eq-bar"></div><div class="lcd-eq-bar"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Progress & Volume Bar -->
+        <div class="seek-row">
+          <span id="time-current" class="time-mono">00:00</span>
+          <input id="seek-slider" type="range" min="0" max="100" value="0" step="0.5" class="range-slider" aria-label="재생 위치" />
+          <span id="time-total" class="time-mono">00:00</span>
+          <div class="volume-wrap">
+            <button id="btn-mute" type="button" class="btn-icon" title="음소거">🔊</button>
+            <input id="volume-slider" type="range" min="0" max="100" value="100" class="range-slider volume-slider" aria-label="볼륨" />
+          </div>
+        </div>
+
+        <!-- Transport Controls -->
+        <div class="transport-row">
+          <button id="btn-prev" type="button" class="btn btn-ghost">⏮ PREV</button>
+          <button id="btn-play" type="button" class="btn btn-primary">▶ PLAY</button>
+          <button id="btn-next" type="button" class="btn btn-ghost">NEXT ⏭</button>
+          <button id="btn-shuffle" type="button" class="btn btn-ghost">🔀 셔플</button>
+          <button id="btn-repeat" type="button" class="btn btn-ghost">🔁 ALL</button>
+          <button id="btn-lyrics" type="button" class="btn btn-ghost">📜 가사</button>
+          <button id="btn-deck-fav" type="button" class="btn btn-ghost">☆ FAV</button>
+        </div>
+
+        <!-- MP3 Export Bar -->
+        <div id="mp3-export-bar" class="mp3-export-bar hidden">
+          <div class="mp3-export-info">
+            <span class="mp3-export-badge">💾 MP3 EXPORT</span>
+            <span class="mp3-export-desc">현재 트랙을 고음질 320kbps MP3로 추출합니다.</span>
+          </div>
+          <button id="btn-mp3-download" type="button" class="btn btn-accent btn-sm">⬇ MP3 변환 &amp; 저장</button>
+        </div>
+      </div>
+
+      <!-- Right Queue Panel -->
+      <aside class="deck-right">
+        <div class="queue-panel-deck">
+          <div class="queue-header">
+            <div class="queue-title">📋 DECK QUEUE (<span id="queue-count">0</span>)</div>
+            <div id="queue-pos-label" class="queue-pos">TRK [00/00]</div>
+          </div>
+
+          <div id="queue-list" class="queue-list"></div>
+
+          <div id="queue-actions" class="queue-actions hidden">
+            <div class="save-pl-wrap">
+              <button id="btn-open-save-pl" type="button" class="btn btn-ghost btn-sm btn-full">💾 플리 저장</button>
+              <div id="save-pl-popover" class="popover-menu popover-up hidden">
+                <div class="popover-caption">현재 대기열 저장</div>
+                <form id="save-queue-pl-form" class="save-pl-form">
+                  <input id="save-queue-pl-name" type="text" class="text-input input-sm" placeholder="예: 오늘의 믹스" required />
+                  <button type="submit" class="btn btn-primary btn-sm btn-full">➕ 새 플리로 생성</button>
+                </form>
+              </div>
+            </div>
+            <button id="btn-queue-shuffle" type="button" class="btn btn-ghost btn-sm">🔀 섞기</button>
+            <button id="btn-queue-clear" type="button" class="btn btn-ghost btn-sm">🗑 비우기</button>
+          </div>
+        </div>
+      </aside>
+    </section>
+
+    <!-- Lyrics Drawer -->
+    <section id="lyrics-drawer" class="lyrics-drawer hidden">
+      <div id="lyrics-drawer-title" class="section-title">LYRICS VIEWER</div>
+      <div id="lyrics-drawer-body" class="lyrics-drawer-body"></div>
+    </section>
+
+    <!-- Tabs Navigation -->
+    <nav class="tabs-bar" role="tablist">
+      <button class="tab-btn active" data-tab="rec">🎧 추천 음악</button>
+      <button class="tab-btn" data-tab="search">🔍 음원 &amp; 영상 검색</button>
+      <button class="tab-btn" data-tab="channel">📺 채널 피드 (<span id="count-channels">0</span>)</button>
+      <button class="tab-btn" data-tab="playlists">📂 플레이리스트 (<span id="count-playlists">0</span>)</button>
+      <button class="tab-btn" data-tab="favorites">★ 즐겨찾기 (<span id="count-favorites">0</span>)</button>
+      <button class="tab-btn" data-tab="history">🕒 청취 기록 (<span id="count-history">0</span>)</button>
+      <button class="tab-btn" data-tab="url">🔗 URL 직접입력</button>
+    </nav>
+
+    <!-- Tab Panels -->
+    <main class="tab-panels">
+      <section id="panel-rec" class="tab-panel active">
+        <div class="panel-header-row">
+          <div class="section-title">CURATED TRACKS FOR YOU</div>
+          <button id="btn-refresh-rec" type="button" class="btn btn-ghost btn-sm">🔄 새로고침</button>
+        </div>
+        <div id="rec-caption" class="panel-caption"></div>
+        <div id="rec-list" class="track-list"></div>
+      </section>
+
+      <section id="panel-search" class="tab-panel">
+        <div class="section-title">SEARCH MEDIA DATABASE</div>
+        <form id="search-form" class="search-bar-row">
+          <input id="search-input" type="text" class="text-input" placeholder="곡명, 아티스트, 우타이테, 커버곡 또는 영상 검색" />
+          <button type="submit" class="btn btn-primary">검색 실행</button>
+          <label class="checkbox-label">
+            <input id="music-filter-check" type="checkbox" checked />
+            <span>🎵 음악/커버곡만 필터</span>
+          </label>
+        </form>
+        <div id="search-caption" class="panel-caption"></div>
+        <div id="search-list" class="track-list"></div>
+      </section>
+
+      <section id="panel-channel" class="tab-panel">
+        <div class="section-title">SUBSCRIBED YOUTUBE CHANNELS &amp; FEEDS</div>
+        <form id="channel-form" class="inline-form">
+          <input id="channel-input" type="text" class="text-input" placeholder="유튜브 채널 @핸들 (예: @yoasobi_staff_, @Ado1024) 또는 채널 링크 입력" />
+          <button type="submit" class="btn btn-primary">+ 채널 등록</button>
+        </form>
+        <div id="channel-chips" class="channel-chips"></div>
+        <div id="channel-active-banner" class="hidden"></div>
+        <div id="channel-caption" class="panel-caption"></div>
+        <div id="channel-list" class="track-list"></div>
+      </section>
+
+      <section id="panel-playlists" class="tab-panel">
+        <div class="section-title">MY PLAYLISTS</div>
+        <form id="new-playlist-form" class="inline-form">
+          <input id="new-playlist-name" type="text" class="text-input" placeholder="새 플레이리스트 이름" />
+          <button type="submit" class="btn btn-primary">+ 새 플레이리스트 만들기</button>
+        </form>
+        <div id="playlists-list" class="playlists-list"></div>
+      </section>
+
+      <section id="panel-favorites" class="tab-panel">
+        <div class="panel-header-row">
+          <div class="section-title">FAVORITE TRACKS</div>
+          <button id="btn-fav-play-all" type="button" class="btn btn-primary btn-sm hidden">▶ 즐겨찾기 전체 재생</button>
+        </div>
+        <div id="favorites-list" class="track-list"></div>
+      </section>
+
+      <section id="panel-history" class="tab-panel">
+        <div class="panel-header-row">
+          <div class="section-title">PLAYBACK HISTORY</div>
+          <button id="btn-clear-history" type="button" class="btn btn-ghost btn-sm hidden">기록 전체 삭제</button>
+        </div>
+        <div id="history-list" class="track-list"></div>
+      </section>
+
+      <section id="panel-url" class="tab-panel">
+        <div class="section-title">DIRECT MEDIA STREAM LINK</div>
+        <form id="url-form" class="inline-form">
+          <input id="direct-url-input" type="text" class="text-input" placeholder="YouTube 링크 (예: https://www.youtube.com/watch?v=...)" />
+          <button type="submit" class="btn btn-primary">미디어 스트림 로드 및 재생</button>
+        </form>
+      </section>
+    </main>
+  </div>
+
+  <!-- Playlist Picker Modal -->
+  <div id="pl-picker-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div id="pl-picker-title" class="modal-title">플레이리스트에 담기</div>
+        <button id="btn-close-pl-modal" type="button" class="btn-icon">✕</button>
+      </div>
+      <div id="pl-picker-list" class="modal-list"></div>
+    </div>
+  </div>
+
+  <script src="https://www.youtube.com/iframe_api"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>
