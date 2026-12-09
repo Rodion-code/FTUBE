@@ -4,8 +4,10 @@ __pycache__/
 .vs/
 .vscode/
 
-# Streamlit Local Secrets (Supabase 키 보호)
+# Secrets & Environment
+.env
 .streamlit/
+.ftube_secret
 
 # YouTube Cookies (구글 계정 개인정보 및 세션 보호)
 cookies.txt
